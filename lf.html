@@ -1,0 +1,299 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Campus Phygital Lost & Found</title>
+  <style>
+    * { box-sizing: border-box; font-family: system-ui, sans-serif; margin: 0; padding: 0; }
+    body { background: #f4f6f9; color: #222; padding: 16px; max-width: 480px; margin: auto; }
+    header { background: #1e3a8a; color: white; padding: 20px; border-radius: 12px; text-align: center; margin-bottom: 16px; }
+    .tabs { display: flex; gap: 10px; margin-bottom: 16px; }
+    .tab-btn { flex: 1; padding: 12px; border: none; border-radius: 8px; font-weight: bold; cursor: pointer; background: #cbd5e1; }
+    .tab-btn.active { background: #2563eb; color: white; }
+    .card { background: white; padding: 16px; border-radius: 12px; box-shadow: 0 2px 6px rgba(0,0,0,0.08); margin-bottom: 12px; }
+    input, select, button.submit { width: 100%; padding: 10px; margin-top: 8px; margin-bottom: 12px; border-radius: 8px; border: 1px solid #ccc; }
+    button.submit { background: #16a34a; color: white; font-weight: bold; border: none; cursor: pointer; }
+    .badge { display: inline-block; background: #dbeafe; color: #1e40af; padding: 3px 8px; border-radius: 6px; font-size: 12px; font-weight: bold; }
+    .badge-pending { background: #fef3c7; color: #92400e; }
+    .badge-collected { background: #dcfce7; color: #166534; }
+    .claim-btn { background: #2563eb; color: white; border: none; padding: 10px 12px; border-radius: 6px; margin-top: 8px; cursor: pointer; width: 100%; font-weight: bold; }
+    .verify-btn { background: #d97706; color: white; border: none; padding: 10px 12px; border-radius: 6px; margin-top: 8px; cursor: pointer; width: 100%; font-weight: bold; }
+    .pass-box { background: #eff6ff; border: 2px dashed #2563eb; border-radius: 12px; padding: 14px; text-align: center; margin-bottom: 16px; }
+    .pin-display { font-size: 30px; font-weight: 900; letter-spacing: 6px; color: #1e3a8a; margin: 6px 0; background: white; padding: 6px 14px; border-radius: 8px; display: inline-block; border: 1px solid #bfdbfe; }
+    .item-photo { width: 100%; height: 150px; object-fit: cover; border-radius: 8px; margin-top: 8px; border: 1px solid #e2e8f0; }
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+
+  <header>
+    <h2>Campus Lost & Found</h2>
+    <p style="font-size: 13px; opacity: 0.9;">Scan • Drop • Verify PIN • Recover</p>
+  </header>
+
+  <!-- ACTIVE COLLECTION PASS (Appears after generating a PIN) -->
+  <div id="activePass" class="pass-box hidden">
+    <p style="font-size: 11px; font-weight: bold; color: #1e40af; text-transform: uppercase;">Digital Collection Pass</p>
+    <h4 id="passItemName" style="margin-top: 4px;">Item Name</h4>
+    <p id="passClaimedBy" style="font-size: 12px; font-weight: bold; color: #334155; margin-top: 2px;">Roll No: -</p>
+    <div id="passPin" class="pin-display">0000</div>
+    <p style="font-size: 12px; color: #475569;">Show this PIN at <strong id="passSlot">Block#</strong> to verify & collect.</p>
+  </div>
+
+  <div class="tabs">
+    <button id="tab-find" class="tab-btn active">I Lost Something</button>
+    <button id="tab-log" class="tab-btn">I Found Something</button>
+  </div>
+
+  <!-- TAB 1: SEARCH / CLAIM -->
+  <div id="find-section">
+    <input type="text" id="searchInput" placeholder="Search item (e.g., keys, ID card)...">
+    <div id="itemsList">Loading items from cloud...</div>
+  </div>
+
+  <!-- TAB 2: LOG FOUND ITEM -->
+  <div id="log-section" class="hidden">
+    <div class="card">
+      <h3>Log a Found Item</h3>
+      <form id="foundForm">
+        <input type="text" id="itemName" placeholder="What did you find?" required>
+        <select id="itemCategory">
+          <option value="Electronics">Electronics</option>
+          <option value="ID / Wallet">ID Card / Wallet</option>
+          <option value="Keys">Keys</option>
+          <option value="Books / Notes">Books / Stationery</option>
+          <option value="Other">Other</option>
+        </select>
+        <input type="text" id="itemLocation" placeholder="Where did you find it?" required>
+        <input type="text" id="boxSlot" placeholder="Dropped in Block# (e.g., S Block)" required>
+        <input type="file" id="itemImage" accept="image/*" capture="environment">
+        <img id="imagePreview" class="item-photo hidden" alt="Preview">
+        <button type="submit" id="submitBtn" class="submit">Submit & Lock in Box</button>
+      </form>
+    </div>
+  </div>
+
+  <script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/11.0.1/firebase-app.js";
+    import {
+      getFirestore, collection, addDoc, updateDoc, doc, onSnapshot, query, orderBy
+    } from "https://www.gstatic.com/firebasejs/11.0.1/firebase-firestore.js";
+
+    // REPLACE WITH YOUR OWN FIREBASE CONFIG
+    const firebaseConfig = {
+      apiKey: "YOUR_API_KEY",
+      authDomain: "YOUR_PROJECT_ID.firebaseapp.com",
+      projectId: "YOUR_PROJECT_ID",
+      storageBucket: "YOUR_PROJECT_ID.appspot.com",
+      messagingSenderId: "YOUR_SENDER_ID",
+      appId: "YOUR_APP_ID"
+    };
+
+    const app = initializeApp(firebaseConfig);
+    const db = getFirestore(app);
+    const itemsCollection = collection(db, "lost_found_items");
+
+    let items = [];
+    let currentImageBase64 = "";
+
+    function showTab(tab) {
+      document.getElementById("find-section").classList.toggle("hidden", tab !== "find");
+      document.getElementById("log-section").classList.toggle("hidden", tab !== "log");
+      document.getElementById("tab-find").classList.toggle("active", tab === "find");
+      document.getElementById("tab-log").classList.toggle("active", tab === "log");
+    }
+
+    document.getElementById("tab-find").addEventListener("click", () => showTab("find"));
+    document.getElementById("tab-log").addEventListener("click", () => showTab("log"));
+    document.getElementById("searchInput").addEventListener("input", renderItems);
+
+    // Compress photo so it stores cleanly inside Firestore
+    document.getElementById("itemImage").addEventListener("change", (event) => {
+      const file = event.target.files[0];
+      if (!file) return;
+
+      const reader = new FileReader();
+      reader.onload = function(e) {
+        const img = new Image();
+        img.onload = function() {
+          const canvas = document.createElement("canvas");
+          const maxWidth = 350;
+          const scale = Math.min(1, maxWidth / img.width);
+          canvas.width = img.width * scale;
+          canvas.height = img.height * scale;
+
+          const ctx = canvas.getContext("2d");
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+
+          currentImageBase64 = canvas.toDataURL("image/jpeg", 0.7);
+          const preview = document.getElementById("imagePreview");
+          preview.src = currentImageBase64;
+          preview.classList.remove("hidden");
+        };
+        img.src = e.target.result;
+      };
+      reader.readAsDataURL(file);
+    });
+
+    // 1. Add item to Firestore
+    document.getElementById("foundForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const submitBtn = document.getElementById("submitBtn");
+      submitBtn.disabled = true;
+      submitBtn.textContent = "Saving...";
+
+      try {
+        await addDoc(itemsCollection, {
+          name: document.getElementById("itemName").value.trim(),
+          category: document.getElementById("itemCategory").value,
+          location: document.getElementById("itemLocation").value.trim(),
+          slot: document.getElementById("boxSlot").value.trim(),
+          status: "available",
+          claimedBy: "",
+          pin: "",
+          image: currentImageBase64,
+          createdAt: Date.now()
+        });
+
+        e.target.reset();
+        currentImageBase64 = "";
+        document.getElementById("imagePreview").classList.add("hidden");
+        alert("Item logged! Thank you for placing it in the box.");
+        showTab("find");
+      } catch (err) {
+        console.error("Error adding item:", err);
+        alert("Could not save item. Check your Firebase config and Firestore rules.");
+      } finally {
+        submitBtn.disabled = false;
+        submitBtn.textContent = "Submit & Lock in Box";
+      }
+    });
+
+    // 2. Claim item, save Roll Number + 4-digit PIN in Firestore, and show Collection Pass
+    window.claimItem = async function(id) {
+      const targetItem = items.find(item => item.id === id);
+      if (!targetItem) return;
+
+      const regNo = prompt("Enter your College Roll Number to generate a collection PIN:");
+      if (!regNo || !regNo.trim()) return;
+
+      const pin = Math.floor(1000 + Math.random() * 9000).toString();
+      const cleanReg = regNo.trim().toUpperCase();
+
+      try {
+        const itemRef = doc(db, "lost_found_items", id);
+        await updateDoc(itemRef, {
+          status: "claimed",
+          claimedBy: cleanReg,
+          pin: pin
+        });
+
+        document.getElementById("passItemName").textContent = targetItem.name;
+        document.getElementById("passClaimedBy").textContent = `Claimed by: ${cleanReg}`;
+        document.getElementById("passPin").textContent = pin;
+        document.getElementById("passSlot").textContent = targetItem.slot;
+        document.getElementById("activePass").classList.remove("hidden");
+        window.scrollTo({ top: 0, behavior: "smooth" });
+
+        alert(`Collection PIN Generated: ${pin}\nClaimed by: ${cleanReg}\nShow this PIN at ${targetItem.slot} to collect.`);
+      } catch (err) {
+        console.error("Error claiming item:", err);
+        alert("Could not save PIN to Firebase: " + err.message);
+      }
+    };
+
+    // 3. Verify PIN at collection and update status in Firestore
+    window.verifyPin = async function(id) {
+      const targetItem = items.find(item => item.id === id);
+      if (!targetItem) return;
+
+      const enteredPin = prompt(`Verification for ${targetItem.claimedBy}:\nEnter the 4-digit Collection PIN shown on the student's screen:`);
+      if (!enteredPin) return;
+
+      if (enteredPin.trim() === targetItem.pin) {
+        try {
+          const itemRef = doc(db, "lost_found_items", id);
+          await updateDoc(itemRef, { status: "collected" });
+          document.getElementById("activePass").classList.add("hidden");
+          alert("PIN Verified! Box unlocked & item handed over.");
+        } catch (err) {
+          console.error("Error verifying PIN:", err);
+          alert("Could not update item status.");
+        }
+      } else {
+        alert("Incorrect PIN! Verification failed.");
+      }
+    };
+
+    function renderItems() {
+      const queryText = document.getElementById("searchInput").value.toLowerCase();
+      const list = document.getElementById("itemsList");
+      list.innerHTML = "";
+
+      const filtered = items.filter(i =>
+        (i.name || "").toLowerCase().includes(queryText) ||
+        (i.category || "").toLowerCase().includes(queryText) ||
+        (i.location || "").toLowerCase().includes(queryText) ||
+        (i.slot || "").toLowerCase().includes(queryText) ||
+        (i.claimedBy || "").toLowerCase().includes(queryText)
+      );
+
+      if (filtered.length === 0) {
+        list.innerHTML = `<div class="card"><p style="color:#666;">No matching items found.</p></div>`;
+        return;
+      }
+
+      filtered.forEach(item => {
+        let statusBadge = `<span class="badge">${item.category}</span>`;
+        let actionHTML = "";
+
+        if (item.status === "collected") {
+          statusBadge += ` <span class="badge badge-collected">✓ Collected</span>`;
+          actionHTML = `<p style="color:#16a34a; font-size:13px; font-weight:bold; margin-top:8px;">✓ Verified & Handed Over to ${item.claimedBy}</p>`;
+        } else if (item.status === "claimed") {
+          statusBadge += ` <span class="badge badge-pending">PIN Generated</span>`;
+          actionHTML = `
+            <p style="color:#92400e; font-size:13px; margin-top:8px;">Claimed by <strong>${item.claimedBy || "Student"}</strong> • Pending Pickup</p>
+            <button class="verify-btn" data-action="verify">Verify PIN & Collect Item</button>
+          `;
+        } else {
+          actionHTML = `<button class="claim-btn" data-action="claim">Claim & Generate Collection PIN</button>`;
+        }
+
+        const photoHTML = item.image ? `<img src="${item.image}" class="item-photo" alt="${item.name}">` : "";
+
+        const card = document.createElement("div");
+        card.className = "card";
+        card.innerHTML = `
+          <div>${statusBadge}</div>
+          <h4 style="margin-top:6px;">${item.name}</h4>
+          <p style="font-size:13px; color:#555; margin-top:4px;">Found at: ${item.location}</p>
+          <p style="font-size:13px; font-weight:bold; color:#1e3a8a; margin-top:2px;">Stored in: ${item.slot}</p>
+          ${photoHTML}
+          ${actionHTML}
+        `;
+
+        const claimBtn = card.querySelector('[data-action="claim"]');
+        if (claimBtn) {
+          claimBtn.addEventListener("click", () => window.claimItem(item.id));
+        }
+
+        const verifyBtn = card.querySelector('[data-action="verify"]');
+        if (verifyBtn) {
+          verifyBtn.addEventListener("click", () => window.verifyPin(item.id));
+        }
+
+        list.appendChild(card);
+      });
+    }
+
+    // Real-time listener across all devices
+    const q = query(itemsCollection, orderBy("createdAt", "desc"));
+    onSnapshot(q, (snapshot) => {
+      items = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
+      renderItems();
+    });
+  </script>
+</body>
+</html>
